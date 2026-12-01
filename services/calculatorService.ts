@@ -624,12 +624,31 @@ const solveQuadratic = ({ a, b, c }: {a:number, b:number, c:number}): Calculatio
 
 const solveDerivative = (inputs: any): CalculationResult => {
     const isParametric = inputs.inputType === 'parametric';
-    const point = Number(inputs.point);
-    const h = Number(inputs.h) || 0.0001;
-    const order = Number(inputs.order) || 1;
-    const method = inputs.method || 'central';
+    const rawPoint = inputs.point;
+    if (rawPoint === undefined || rawPoint === null || String(rawPoint).trim() === '') {
+        return { text: "Evaluation point is required." };
+    }
+    const point = Number(rawPoint);
+    if (!Number.isFinite(point)) {
+        return { text: "Invalid evaluation point. Please enter a finite number." };
+    }
 
-    if (h <= 0) return { text: "Step size h must be positive." };
+    const rawH = inputs.h;
+    const h = (rawH === undefined || rawH === null || String(rawH).trim() === '') ? 0.0001 : Number(rawH);
+    if (!Number.isFinite(h) || h <= 0) {
+        return { text: "Step size h must be a positive finite number." };
+    }
+
+    const rawOrder = inputs.order;
+    const order = (rawOrder === undefined || rawOrder === null || String(rawOrder).trim() === '') ? 1 : Number(rawOrder);
+    if (order !== 1 && order !== 2) {
+        return { text: "Derivative order must be 1 or 2." };
+    }
+
+    const method = inputs.method || 'central';
+    if (!['central', 'forward', 'backward', 'fivepoint'].includes(method)) {
+        return { text: "Invalid differentiation method." };
+    }
 
     let funcX: ((...args: number[]) => number) | null = null;
     let funcY: ((...args: number[]) => number) | null = null;
@@ -659,6 +678,7 @@ const solveDerivative = (inputs: any): CalculationResult => {
     }
 
     let resultVal = 0;
+    let isExact = false;
     let label = "";
     let formulaSteps: string[] = [];
     let methodText = method.charAt(0).toUpperCase() + method.slice(1);
@@ -672,6 +692,9 @@ const solveDerivative = (inputs: any): CalculationResult => {
         // Parametric Differentiation
         const dxdt = calculateDerivative(funcX!, point, 1);
         const dydt = calculateDerivative(funcY!, point, 1);
+        if (!Number.isFinite(dxdt) || !Number.isFinite(dydt)) {
+            return { text: "Derivative is undefined at this point (non-finite rate of change)." };
+        }
         
         if (order === 1) {
             if (Math.abs(dxdt) < 1e-10) return { text: "Vertical tangent detected (dx/dt ≈ 0). Derivative undefined." };
@@ -700,7 +723,11 @@ const solveDerivative = (inputs: any): CalculationResult => {
         }
 
         for (let t = tStart; t <= tEnd; t += tStep) {
-            plotDataPoints.push({ x: funcX!(t), y: funcY!(t) });
+            const pxVal = funcX!(t);
+            const pyVal = funcY!(t);
+            if (Number.isFinite(pxVal) && Number.isFinite(pyVal)) {
+                plotDataPoints.push({ x: pxVal, y: pyVal });
+            }
         }
 
     } else {
@@ -711,8 +738,10 @@ const solveDerivative = (inputs: any): CalculationResult => {
 
         // Explicit Plotting
         for (let x = tStart; x <= tEnd; x += tStep) {
-            plotDataPoints.push({ x: x, y: func!(x) });
-            derivDataPoints.push({ x: x, y: calculateDerivative(func!, x, order) });
+            const yVal = func!(x);
+            const dyVal = calculateDerivative(func!, x, order);
+            if (Number.isFinite(yVal)) plotDataPoints.push({ x, y: yVal });
+            if (Number.isFinite(dyVal)) derivDataPoints.push({ x, y: dyVal });
         }
         
         // Try symbolic differentiation if first order and simple function
@@ -723,28 +752,38 @@ const solveDerivative = (inputs: any): CalculationResult => {
                      const derivedFunc = parseFunction(symbolic.derivative);
                      if (derivedFunc) {
                          const symbolicVal = derivedFunc(point);
-                         // Update values to use symbolic precision if possible
-                         resultVal = symbolicVal;
-                         formulaSteps = [
-                             `**Symbolic Differentiation:**`,
-                             `f'(x) = ${symbolic.derivative}`,
-                             ...symbolic.steps,
-                             `**Substitution:**`,
-                             `Evaluate at x = ${point}:`,
-                             `f'(${point}) = ${resultVal.toFixed(6)}`
-                         ];
-                         
-                         // Replot derivative with symbolic function for better accuracy
-                         derivDataPoints.length = 0;
-                         for (let x = tStart; x <= tEnd; x += tStep) {
-                            derivDataPoints.push({ x: x, y: derivedFunc(x) });
-                        }
+                         if (Number.isFinite(symbolicVal)) {
+                             // Update values to use symbolic precision if possible
+                             resultVal = symbolicVal;
+                             isExact = true;
+                             formulaSteps = [
+                                 `**Symbolic Differentiation:**`,
+                                 `f'(x) = ${symbolic.derivative}`,
+                                 ...symbolic.steps,
+                                 `**Substitution:**`,
+                                 `Evaluate at x = ${point}:`,
+                                 `f'(${point}) = ${resultVal.toFixed(6)}`
+                             ];
+                             
+                             // Replot derivative with symbolic function for better accuracy
+                             derivDataPoints.length = 0;
+                             for (let x = tStart; x <= tEnd; x += tStep) {
+                                const dySym = derivedFunc(x);
+                                if (Number.isFinite(dySym)) {
+                                    derivDataPoints.push({ x, y: dySym });
+                                }
+                            }
+                         }
                      }
                  } catch (e) {
                      // Fallback to numerical if symbolic evaluation fails
                  }
             }
         }
+    }
+
+    if (!Number.isFinite(resultVal)) {
+        return { text: "Derivative is undefined or non-finite at this point." };
     }
     
     // Construct Result
@@ -770,27 +809,30 @@ const solveDerivative = (inputs: any): CalculationResult => {
 
     // Add point
     const px = isParametric ? funcX!(point) : point;
-    const py = isParametric ? funcY!(point) : func!(point);
-    
-    datasets.push({
-         label: `Point (t=${point})`,
-         data: [{x: px, y: isParametric ? py : resultVal}], // Show deriv value on Y for explicit for visual confirmation
-         type: 'scatter',
-         backgroundColor: 'red',
-         pointRadius: 5
-    });
+    const py = isParametric ? funcY!(point) : resultVal;
+    if (Number.isFinite(px) && Number.isFinite(py)) {
+        datasets.push({
+             label: `Point (${isParametric ? 't' : 'x'}=${point})`,
+             data: [{x: px, y: py}],
+             type: 'scatter',
+             backgroundColor: 'red',
+             pointRadius: 5
+        });
+    }
+
+    const eqSymbol = isExact ? '=' : '≈';
 
     return { 
-        text: `${order === 1 ? "First" : "Second"} Derivative at ${isParametric ? 't' : 'x'} = ${point}:\n${label} ≈ ${resultVal.toFixed(6)}`,
+        text: `${order === 1 ? "First" : "Second"} Derivative at ${isParametric ? 't' : 'x'} = ${point}:\n${label} ${eqSymbol} ${resultVal.toFixed(6)}`,
         steps: [
             `**1. Configuration:**`,
             `   Type: ${isParametric ? 'Parametric' : 'Explicit'}`,
             `   Point: ${point}`,
-            `   Method: ${methodText}`,
+            `   Method: ${isExact ? 'Symbolic (Exact)' : methodText}`,
             `**2. Calculation:**`,
             ...formulaSteps,
             `**3. Result:**`,
-            `   ${label} ≈ ${resultVal.toFixed(6)}`
+            `   ${label} ${eqSymbol} ${resultVal.toFixed(6)}`
         ],
         plotData: {
             type: 'line',
